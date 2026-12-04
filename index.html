@@ -966,19 +966,69 @@
             return Math.round((temp - 32) * 5/9);
         }
         
-        // Custom locations for monitoring
-        const locations = [
-            { name: 'Ben', lat: 42.814243, lon: -73.939569, country: 'Schenectady, NY' },
-            { name: 'Chaos', lat: 49.2827, lon: -124.1274, country: 'Vancouver Island, BC, Canada' },
-            { name: 'Duck', lat: 52.4862, lon: -1.8904, country: 'Birmingham, UK' },
-            { name: 'Jess', lat: 40.5187, lon: -74.4121, country: 'Edison, NJ', birthday: { month: 2, day: 15 } },
-            { name: 'Mari', lat: 26.6406, lon: -81.8729, country: 'Fort Myers, FL', birthday: { month: 7, day: 3 } },
-            { name: 'Missery', lat: 40.792240, lon: -73.138260, country: 'Long Island, NY' },
-            { name: 'Nimroz', lat: 35.5843, lon: -78.8000, country: 'Fuquay Varina, NC', birthday: { month: 11, day: 22 } },
-            { name: 'Nonz', lat: 41.2104, lon: -75.8966, country: 'Ashley, PA', birthday: { month: 1, day: 14 } },
-            { name: 'Tiff/Rico', lat: 34.4401, lon: -88.1412, country: 'Red Bay, AL', birthday: { tiff: { month: 2, day: 23 }, rico: { month: 5, day: 9 } } },
-            { name: 'Maddie', lat: 39.1582, lon: -75.5244, country: 'Dover, DE' }
-        ];
+        // Locations are loaded from user_locations.csv in this repo.
+        // To add/edit/remove people: edit that CSV file and push to GitHub —
+        // only the repo owner can change it, and the site picks it up automatically.
+        let locations = [];
+
+        // Minimal CSV parser (handles quoted fields containing commas)
+        function parseCSV(text) {
+            const rows = [];
+            let row = [], field = '', inQuotes = false;
+            for (let i = 0; i < text.length; i++) {
+                const c = text[i];
+                if (inQuotes) {
+                    if (c === '"') {
+                        if (text[i + 1] === '"') { field += '"'; i++; }
+                        else inQuotes = false;
+                    } else field += c;
+                } else if (c === '"') {
+                    inQuotes = true;
+                } else if (c === ',') {
+                    row.push(field); field = '';
+                } else if (c === '\n' || c === '\r') {
+                    if (c === '\r' && text[i + 1] === '\n') i++;
+                    row.push(field); field = '';
+                    if (row.length > 1 || row[0] !== '') rows.push(row);
+                    row = [];
+                } else field += c;
+            }
+            if (field !== '' || row.length) { row.push(field); rows.push(row); }
+            return rows;
+        }
+
+        // Parse birthday cell: "2/15" -> {month, day}; "Tiff: 2/23, Rico: 5/9" -> {tiff:{}, rico:{}}
+        function parseBirthday(str) {
+            str = (str || '').trim();
+            if (!str) return null;
+            const dual = str.match(/([^:]+):\s*(\d{1,2})\/(\d{1,2})\s*,\s*([^:]+):\s*(\d{1,2})\/(\d{1,2})/);
+            if (dual) {
+                const bday = {};
+                bday[dual[1].trim().toLowerCase()] = { month: +dual[2], day: +dual[3] };
+                bday[dual[4].trim().toLowerCase()] = { month: +dual[5], day: +dual[6] };
+                return bday;
+            }
+            const single = str.match(/(\d{1,2})\/(\d{1,2})/);
+            return single ? { month: +single[1], day: +single[2] } : null;
+        }
+
+        // Fetch and parse the CSV into the locations array
+        async function loadLocations() {
+            const res = await fetch('user_locations.csv?_=' + Date.now(), { cache: 'no-store' });
+            if (!res.ok) throw new Error('Could not load user_locations.csv (HTTP ' + res.status + ')');
+            const rows = parseCSV(await res.text());
+            const header = (rows.shift() || []).map(h => h.trim().toLowerCase());
+            const col = name => header.indexOf(name);
+            locations = rows
+                .map(r => ({
+                    name: (r[col('name')] || '').trim(),
+                    lat: parseFloat(r[col('latitude')]),
+                    lon: parseFloat(r[col('longitude')]),
+                    country: (r[col('country')] || '').trim(),
+                    birthday: parseBirthday(r[col('birthday')])
+                }))
+                .filter(l => l.name && !isNaN(l.lat) && !isNaN(l.lon));
+        }
 
         let weatherData = [];
 
@@ -1331,6 +1381,9 @@
             grid.innerHTML = '<div class="loading">Loading weather data...</div>';
             window.isLoadingWeatherData = true;
 
+            // Refresh the roster from CSV so edits show up on auto-refresh too
+            try { await loadLocations(); } catch (e) { console.error('Roster refresh failed:', e); }
+
             try {
                 const weatherPromises = locations.map(async (location) => {
                     try {
@@ -1462,13 +1515,34 @@
         document.head.appendChild(style);
 
         // Initialize the app
-        function init() {
+        async function init() {
             createParticles();
-            
-            // Show loading state immediately
+
             const grid = document.getElementById('weatherGrid');
+            grid.innerHTML = '<div class="loading">Loading locations...</div>';
+
+            // Load the people list from user_locations.csv first
+            try {
+                await loadLocations();
+            } catch (e) {
+                console.error('Failed to load locations:', e);
+            }
+
+            if (!locations.length) {
+                grid.innerHTML = `
+                    <div class="error-message">
+                        <p>No locations found. Check that user_locations.csv exists in the repo.</p>
+                        <button onclick="init()" class="retry-btn">
+                            <span>Retry</span>
+                            <span>🔄</span>
+                        </button>
+                    </div>`;
+                return;
+            }
+
+            // Show loading state
             grid.innerHTML = '<div class="loading">Loading weather data...</div>';
-            
+
             // Load data with a small delay to ensure DOM is ready
             setTimeout(() => {
                 loadWeatherData().catch(error => {
